@@ -2,7 +2,7 @@
   "name": "ccl-language-support",
   "displayName": "Cerner CCL Language Support",
   "description": "Language support for Cerner Command Language (CCL)",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "jason-whittle",
   "license": "MIT",
   "icon": "images/logo.png",
@@ -10,7 +10,8 @@
     "vscode": "^1.80.0"
   },
   "activationEvents": [
-    "onLanguage:ccl"
+    "onLanguage:ccl",
+    "onCommand:ccl.searchDocs"
   ],
   "main": "./extension.js",
   "categories": [
@@ -41,6 +42,13 @@
       {
         "language": "ccl",
         "path": "./snippets/ccl.code-snippets"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ccl.searchDocs",
+        "title": "Search Functions & Reference",
+        "category": "CCL"
       }
     ]
   }

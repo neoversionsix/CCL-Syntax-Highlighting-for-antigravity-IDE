@@ -4,3 +4,4 @@ sample.prg
 *.vsix
 .git*
 .github/**
+.vscode/**

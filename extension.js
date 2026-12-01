@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const docs = require("./data/ccl-docs.json");
 
 const PARAMETERIZED_TYPE_RE = /^(C|VC|GC|GVC|ZC|ZVC|ZGC|ZGVC)([1-9]\d*)$/;
@@ -415,8 +416,441 @@ function buildHoverMarkdown(vscode, key, entry) {
     return md;
 }
 
+function escapeHtml(text) {
+    return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function renderInlineMarkdown(text) {
+    let html = escapeHtml(text);
+    html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+    html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    return html;
+}
+
+function splitMarkdownTableRow(line) {
+    const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    const cells = [];
+    let current = "";
+    for (let i = 0; i < trimmed.length; i++) {
+        if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
+            current += "|";
+            i++;
+        } else if (trimmed[i] === "|") {
+            cells.push(current.trim());
+            current = "";
+        } else {
+            current += trimmed[i];
+        }
+    }
+    cells.push(current.trim());
+    return cells;
+}
+
+function renderMarkdownTableHtml(tableMd) {
+    if (!tableMd || typeof tableMd !== "string") {
+        return "";
+    }
+    const lines = tableMd
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("|"));
+    if (lines.length < 2) {
+        return "";
+    }
+
+    const headerCells = splitMarkdownTableRow(lines[0]);
+    const isSepRow = /^\|[\s:|-]+\|$/.test(lines[1]);
+    const bodyLines = isSepRow ? lines.slice(2) : lines.slice(1);
+
+    const thead = `<thead><tr>${headerCells
+        .map((c) => `<th>${renderInlineMarkdown(c)}</th>`)
+        .join("")}</tr></thead>`;
+    const tbody = `<tbody>${bodyLines
+        .map((line) => {
+            const cells = splitMarkdownTableRow(line);
+            return `<tr>${cells.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`;
+        })
+        .join("")}</tbody>`;
+    return `<div class="table-wrap"><table>${thead}${tbody}</table></div>`;
+}
+
+function buildQuickPickItems(docMap = docs) {
+    return Object.keys(docMap)
+        .sort((a, b) => a.localeCompare(b))
+        .map((key) => {
+            const entry = docMap[key] || {};
+            return {
+                label: key,
+                description: entry.category || "",
+                detail: entry.summary || (entry.syntax ? entry.syntax.split("\n")[0] : ""),
+                docKey: key,
+            };
+        });
+}
+
+function getInsertText(key, entry) {
+    if (entry && entry.syntax) {
+        const firstLine = entry.syntax.split(/\r?\n/)[0].trim();
+        if (firstLine) {
+            return firstLine;
+        }
+    }
+    return key;
+}
+
+function createNonce() {
+    return crypto.randomBytes(16).toString("hex");
+}
+
+function renderDocWebviewHtml(key, entry, nonce = createNonce()) {
+    const categoryBadge = entry.category
+        ? `<span class="badge">${escapeHtml(entry.category)}</span>`
+        : "";
+
+    const syntaxSection = entry.syntax
+        ? `<section>
+            <h2>Syntax</h2>
+            <pre><code>${escapeHtml(entry.syntax)}</code></pre>
+        </section>`
+        : "";
+
+    const summarySection = entry.summary
+        ? `<section>
+            <h2>Description</h2>
+            <p class="summary">${renderInlineMarkdown(entry.summary)}</p>
+        </section>`
+        : "";
+
+    const paramsSection =
+        Array.isArray(entry.params) && entry.params.length > 0
+            ? `<section>
+                <h2>Parameters</h2>
+                <ul class="params">
+                    ${entry.params
+                .map(
+                    (p) =>
+                        `<li><code class="param-name">${escapeHtml(p.name)}</code>: ${renderInlineMarkdown(p.description || "")}</li>`
+                )
+                .join("\n")}
+                </ul>
+            </section>`
+            : "";
+
+    const tableHtml = entry.table ? renderMarkdownTableHtml(entry.table) : "";
+    const tableSection = tableHtml
+        ? `<section>
+            <h2>Options / Values</h2>
+            ${tableHtml}
+        </section>`
+        : "";
+
+    const exampleSection = entry.example
+        ? `<section>
+            <div class="section-header">
+                <h2>Example</h2>
+                <button class="btn btn-secondary btn-sm" data-action="copyExample">Copy Example</button>
+            </div>
+            <pre><code>${escapeHtml(entry.example)}</code></pre>
+        </section>`
+        : "";
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CCL: ${escapeHtml(key)}</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+        }
+        body {
+            font-family: var(--vscode-font-family, system-ui, -apple-system, sans-serif);
+            font-size: var(--vscode-font-size, 13px);
+            color: var(--vscode-editor-foreground);
+            background-color: var(--vscode-editor-background);
+            line-height: 1.55;
+            padding: 18px 22px 32px;
+            max-width: 860px;
+            margin: 0 auto;
+        }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding-bottom: 14px;
+            margin-bottom: 18px;
+            border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+        }
+        .title-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 1.45em;
+            font-weight: 600;
+            font-family: var(--vscode-editor-font-family, monospace);
+        }
+        .badge {
+            font-size: 0.8em;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: var(--vscode-badge-background, rgba(128, 128, 128, 0.25));
+            color: var(--vscode-badge-foreground, inherit);
+            font-weight: 500;
+        }
+        .actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .btn {
+            cursor: pointer;
+            border: 1px solid transparent;
+            border-radius: 4px;
+            padding: 5px 11px;
+            font-size: 0.9em;
+            font-family: inherit;
+            background: var(--vscode-button-background, #0e639c);
+            color: var(--vscode-button-foreground, #ffffff);
+        }
+        .btn:hover {
+            background: var(--vscode-button-hoverBackground, #1177bb);
+        }
+        .btn-secondary {
+            background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.2));
+            color: var(--vscode-button-secondaryForeground, var(--vscode-editor-foreground));
+        }
+        .btn-secondary:hover {
+            background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.32));
+        }
+        .btn-sm {
+            padding: 3px 8px;
+            font-size: 0.82em;
+        }
+        section {
+            margin-bottom: 18px;
+        }
+        .section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+        h2 {
+            margin: 0 0 8px 0;
+            font-size: 1.05em;
+            font-weight: 600;
+            color: var(--vscode-descriptionForeground, inherit);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .section-header h2 {
+            margin-bottom: 0;
+        }
+        pre {
+            margin: 0;
+            padding: 12px 14px;
+            border-radius: 5px;
+            background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.14));
+            border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+            overflow-x: auto;
+            font-family: var(--vscode-editor-font-family, monospace);
+            font-size: 0.95em;
+            line-height: 1.45;
+        }
+        code {
+            font-family: var(--vscode-editor-font-family, monospace);
+            background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.14));
+            padding: 1px 4px;
+            border-radius: 3px;
+        }
+        pre code {
+            background: transparent;
+            padding: 0;
+        }
+        p.summary {
+            margin: 0;
+        }
+        ul.params {
+            margin: 0;
+            padding-left: 20px;
+        }
+        ul.params li {
+            margin-bottom: 6px;
+        }
+        .param-name {
+            font-weight: 600;
+        }
+        .table-wrap {
+            overflow-x: auto;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.95em;
+        }
+        th, td {
+            text-align: left;
+            padding: 6px 10px;
+            border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+        }
+        th {
+            background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.14));
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="title-row">
+            <h1>${escapeHtml(key)}</h1>
+            ${categoryBadge}
+        </div>
+        <div class="actions">
+            <button class="btn" data-action="insert">Insert into Editor</button>
+            <button class="btn btn-secondary" data-action="copySyntax">Copy Syntax</button>
+            <button class="btn btn-secondary" data-action="search">Search Another...</button>
+        </div>
+    </header>
+    ${syntaxSection}
+    ${summarySection}
+    ${paramsSection}
+    ${tableSection}
+    ${exampleSection}
+    <script nonce="${nonce}">
+        const vscode = acquireVsCodeApi();
+        document.querySelectorAll("[data-action]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                vscode.postMessage({ type: btn.getAttribute("data-action") });
+            });
+        });
+    </script>
+</body>
+</html>`;
+}
+
 function activate(context) {
     const vscode = require("vscode");
+
+    let lastActiveEditor = vscode.window.activeTextEditor;
+    const editorTracker = vscode.window.onDidChangeActiveTextEditor((editor) => {
+        if (editor) {
+            lastActiveEditor = editor;
+        }
+    });
+
+    let docPanel = null;
+    let currentDoc = null;
+
+    function showDocPanel(key, entry) {
+        currentDoc = { key, entry };
+        if (docPanel) {
+            docPanel.title = `CCL: ${key}`;
+            docPanel.webview.html = renderDocWebviewHtml(key, entry);
+            docPanel.reveal(docPanel.viewColumn || vscode.ViewColumn.Beside, false);
+            return;
+        }
+
+        docPanel = vscode.window.createWebviewPanel(
+            "cclDocReference",
+            `CCL: ${key}`,
+            vscode.ViewColumn.Beside,
+            {
+                enableScripts: true,
+                retainContextWhenHidden: false,
+            }
+        );
+
+        if (context && context.extensionUri && vscode.Uri && vscode.Uri.joinPath) {
+            docPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, "images", "logo.png");
+        }
+
+        docPanel.webview.html = renderDocWebviewHtml(key, entry);
+
+        docPanel.webview.onDidReceiveMessage(async (msg) => {
+            if (!currentDoc) {
+                return;
+            }
+            const { key: curKey, entry: curEntry } = currentDoc;
+
+            if (msg.type === "search") {
+                vscode.commands.executeCommand("ccl.searchDocs");
+                return;
+            }
+            if (msg.type === "copySyntax") {
+                const text = getInsertText(curKey, curEntry);
+                await vscode.env.clipboard.writeText(text);
+                vscode.window.showInformationMessage(`Copied "${curKey}" syntax to clipboard.`);
+                return;
+            }
+            if (msg.type === "copyExample" && curEntry.example) {
+                await vscode.env.clipboard.writeText(curEntry.example);
+                vscode.window.showInformationMessage(`Copied "${curKey}" example to clipboard.`);
+                return;
+            }
+            if (msg.type === "insert") {
+                const candidate =
+                    vscode.window.activeTextEditor ||
+                    (lastActiveEditor && !lastActiveEditor.document.isClosed ? lastActiveEditor : null) ||
+                    vscode.window.visibleTextEditors[0];
+
+                if (!candidate) {
+                    vscode.window.showWarningMessage("No active editor to insert CCL syntax into.");
+                    return;
+                }
+                const targetEditor = await vscode.window.showTextDocument(
+                    candidate.document,
+                    candidate.viewColumn,
+                    false
+                );
+                const text = getInsertText(curKey, curEntry);
+                await targetEditor.edit((editBuilder) => {
+                    for (const selection of targetEditor.selections) {
+                        editBuilder.replace(selection, text);
+                    }
+                });
+            }
+        });
+
+        docPanel.onDidDispose(() => {
+            docPanel = null;
+            currentDoc = null;
+        });
+    }
+
+    const searchCommand = vscode.commands.registerCommand("ccl.searchDocs", () => {
+        const items = buildQuickPickItems(docs);
+        const quickPick = vscode.window.createQuickPick();
+        quickPick.title = "CCL: Search Functions & Reference";
+        quickPick.placeholder = `Search ${items.length} CCL functions, commands, clauses, data types, and directives...`;
+        quickPick.items = items;
+        quickPick.matchOnDescription = true;
+        quickPick.matchOnDetail = true;
+
+        quickPick.onDidAccept(() => {
+            const selected = quickPick.selectedItems[0];
+            quickPick.hide();
+            if (selected && Object.prototype.hasOwnProperty.call(docs, selected.docKey)) {
+                showDocPanel(selected.docKey, docs[selected.docKey]);
+            }
+        });
+
+        quickPick.onDidHide(() => quickPick.dispose());
+        quickPick.show();
+    });
 
     const hoverProvider = vscode.languages.registerHoverProvider("ccl", {
         provideHover(document, position) {
@@ -463,10 +897,22 @@ function activate(context) {
         ","
     );
 
-    context.subscriptions.push(hoverProvider, signatureProvider);
+    context.subscriptions.push(
+        editorTracker,
+        searchCommand,
+        hoverProvider,
+        signatureProvider,
+        {
+            dispose() {
+                if (docPanel) {
+                    docPanel.dispose();
+                }
+            },
+        }
+    );
 }
 
-function deactivate() {}
+function deactivate() { }
 
 module.exports = {
     activate,
@@ -475,4 +921,9 @@ module.exports = {
     resolveDocAtPosition,
     resolveSignatureAtPosition,
     extractSignatureParameters,
+    buildQuickPickItems,
+    getInsertText,
+    renderInlineMarkdown,
+    renderMarkdownTableHtml,
+    renderDocWebviewHtml,
 };
