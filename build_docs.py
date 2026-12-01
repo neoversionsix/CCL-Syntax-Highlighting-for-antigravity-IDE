@@ -685,6 +685,88 @@ CURATED_ENTRIES: dict[str, dict] = {
         "syntax": "JOIN table_alias WHERE qualification",
         "summary": "Joins an additional table to a previously planned table in a SELECT query.",
     },
+    "DISTINCT": {
+        "category": "SQL Clause",
+        "syntax": "SELECT DISTINCT [INTO output_device]\n  select_expression {, select_expression}\n...\n[ORDER [BY] sort_expression [DESC] {, sort_expression [DESC]} [, 0]]",
+        "summary": (
+            "Eliminates duplicate rows from a SELECT query result set. By default (without a trailing `0` in `ORDER BY`), "
+            "uniqueness is evaluated across all expressions in the `SELECT` list. Adding `, 0` at the end of the `ORDER` / "
+            "`ORDER BY` clause forces CCL to perform the sort and suppresses duplicate rows based **only** on the expressions "
+            "listed in `ORDER BY` before the `0` (keeping only the first qualifying row for each unique `ORDER BY` key "
+            "combination, even when other selected columns differ)."
+        ),
+        "params": [
+            {
+                "name": "ORDER BY ..., 0",
+                "description": (
+                    "Restricts duplicate suppression to only the `ORDER BY` expressions preceding the `0` "
+                    "(instead of all `SELECT` list columns) and forces a CCL-side sort rather than an RDBMS sort."
+                ),
+            },
+        ],
+        "example": (
+            "select distinct into $outdev\n"
+            "    p.person_id\n"
+            "    , p.name_full_formatted\n"
+            "    , e.encntr_id\n"
+            "from\n"
+            "    person p\n"
+            "    , encounter e\n"
+            "plan p where p.active_ind = 1\n"
+            "join e where e.person_id = p.person_id\n"
+            "order by\n"
+            "    p.person_id\n"
+            "    , 0 ; Keep one row per unique p.person_id (ignoring differing e.encntr_id)\n"
+            'with nocounter, separator=" ", format\n'
+            "go"
+        ),
+    },
+    "ORDER BY": {
+        "category": "SQL Clause",
+        "syntax": "ORDER [BY] sort_expression [DESC] {, sort_expression [DESC]} [, 0]",
+        "summary": (
+            "Sorts the qualifying rows returned by a `SELECT` query in ascending (default) or descending (`DESC`) order "
+            "and defines control-break levels for `HEAD` / `FOOT` reportwriter sections (`BY` is optional in CCL). "
+            "Putting `, 0` at the end of `ORDER BY` prevents CCL from passing the sort to the RDBMS (forcing a CCL-side "
+            "memory/file sort) and, when used with `SELECT DISTINCT`, restricts duplicate elimination to **only** the "
+            "expressions listed in `ORDER BY` before the `0` (keeping one row per unique sort key instead of comparing "
+            "all columns in the `SELECT` list)."
+        ),
+        "params": [
+            {
+                "name": "sort_expression",
+                "description": (
+                    "Column, alias, or expression to sort by (ascending by default; append `DESC` for descending, "
+                    "or use `ORDERDIR()` for dynamic direction)."
+                ),
+            },
+            {
+                "name": ", 0",
+                "description": (
+                    "Trailing `0` at the end of `ORDER BY` forces CCL (rather than the RDBMS) to perform the sort—"
+                    "preserving the RDBMS execution plan and enabling CCL sort features like `SORTSEARCH()`—and with "
+                    "`SELECT DISTINCT` deduplicates solely on the preceding `ORDER BY` expressions rather than the "
+                    "entire `SELECT` list."
+                ),
+            },
+        ],
+        "example": (
+            "select distinct into $outdev\n"
+            "    p.person_id\n"
+            "    , p.name_full_formatted\n"
+            "    , e.encntr_id\n"
+            "from\n"
+            "    person p\n"
+            "    , encounter e\n"
+            "plan p where p.active_ind = 1\n"
+            "join e where e.person_id = p.person_id\n"
+            "order by\n"
+            "    p.person_id\n"
+            "    , 0 ; Forces CCL sort; with DISTINCT, returns one row per unique p.person_id\n"
+            'with nocounter, separator=" ", format\n'
+            "go"
+        ),
+    },
     "PROTECT": {
         "category": "Scope Option",
         "syntax": "DECLARE var = type WITH PROTECT",
@@ -842,6 +924,9 @@ def build_all_docs(functions_zip: Path, reference_zip: Path) -> dict[str, dict]:
     for key, entry in CURATED_ENTRIES.items():
         if key not in docs:
             docs[key] = entry
+
+    if "ORDER BY" in docs and "ORDER" not in docs:
+        docs["ORDER"] = {**docs["ORDER BY"]}
 
     for key, ex in EXAMPLE_OVERRIDES.items():
         if key in docs:
