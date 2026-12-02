@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   publish:
@@ -47,6 +48,9 @@ jobs:
             exit 1
           fi
           npx --yes ovsx publish *.vsix -p "$OVSX_PAT"
+
+      - name: Publish to VS Code Marketplace
+        run: npx --yes @vscode/vsce publish --packagePath *.vsix
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
