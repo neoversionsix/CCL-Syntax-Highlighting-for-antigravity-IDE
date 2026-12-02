@@ -2,7 +2,7 @@
   "name": "ccl-language-support",
   "displayName": "Cerner CCL Language Support",
   "description": "Syntax highlighting, hover docs, function search, snippets, and table column autocomplete for Cerner Command Language (CCL)",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "publisher": "jason-whittle",
   "license": "MIT",
   "icon": "images/logo.png",

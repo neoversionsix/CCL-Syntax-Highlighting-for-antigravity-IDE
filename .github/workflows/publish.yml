@@ -36,10 +36,11 @@ jobs:
             exit 1
           fi
 
-      - name: Package VSIX
+      - name: Package Open VSX VSIX
         run: |
           rm -f *.vsix
-          npx --yes @vscode/vsce package --no-dependencies
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          npx --yes @vscode/vsce package --no-dependencies -o "ccl-language-support-${PKG_VERSION}.vsix"
 
       - name: Publish to Open VSX
         env:
@@ -49,10 +50,16 @@ jobs:
             echo "Missing OVSX_PAT repository secret" >&2
             exit 1
           fi
-          npx --yes ovsx publish *.vsix -p "$OVSX_PAT"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          npx --yes ovsx publish "ccl-language-support-${PKG_VERSION}.vsix" -p "$OVSX_PAT"
 
-      - name: Publish to VS Code Marketplace
-        run: npx --yes @vscode/vsce publish --oidc --packagePath *.vsix
+      - name: Package and Publish to VS Code Marketplace
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("package.json", "utf8")); p.name = "cerner-ccl-language-support"; fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");'
+          npx --yes @vscode/vsce package --no-dependencies -o "cerner-ccl-language-support-${PKG_VERSION}.vsix"
+          git checkout -- package.json
+          npx --yes @vscode/vsce publish --oidc --packagePath "cerner-ccl-language-support-${PKG_VERSION}.vsix"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

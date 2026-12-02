@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.7
+- Published to Visual Studio Marketplace as `jason-whittle.cerner-ccl-language-support` while preserving `jason-whittle.ccl-language-support` on Open VSX.
+
 ## 0.0.6
 - Added Visual Studio Marketplace publishing via GitHub Actions Trusted Publishing (OIDC) alongside Open VSX.
 - Added Marketplace metadata (`keywords`, `galleryBanner`, `homepage`, `bugs`, `qna`, and `CHANGELOG.md`).
