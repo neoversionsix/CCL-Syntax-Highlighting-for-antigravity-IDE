@@ -5,6 +5,72 @@ const docs = require("./data/ccl-docs.json");
 
 const PARAMETERIZED_TYPE_RE = /^(C|VC|GC|GVC|ZC|ZVC|ZGC|ZGVC)([1-9]\d*)$/;
 
+const BUILTIN_TABLE_COLUMNS = {
+    DUMMYT: ["SEQ"],
+};
+
+const STATEMENT_START_KEYWORDS = new Set(["SELECT", "UPDATE", "DELETE", "INSERT"]);
+
+const FROM_STOP_KEYWORDS = new Set([
+    "PLAN",
+    "WHERE",
+    "ORDER",
+    "GROUP",
+    "HAVING",
+    "HEAD",
+    "FOOT",
+    "DETAIL",
+    "WITH",
+    "GO",
+    "UNION",
+    "SET",
+    "INTO",
+    "VALUES",
+    "ENDSELECT",
+    "SELECT",
+    "UPDATE",
+    "DELETE",
+    "INSERT",
+    "SUBROUTINE",
+    "CREATE",
+    "DROP",
+    "END",
+]);
+
+const JOIN_MODIFIER_KEYWORDS = new Set(["INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER"]);
+
+const ALIAS_FORBIDDEN_KEYWORDS = new Set([
+    ...FROM_STOP_KEYWORDS,
+    ...JOIN_MODIFIER_KEYWORDS,
+    "JOIN",
+    "ON",
+    "FROM",
+    "AND",
+    "OR",
+    "AS",
+    "BY",
+    "USING",
+]);
+
+let dataDictionaryCache = null;
+
+function getDataDictionary() {
+    if (!dataDictionaryCache) {
+        dataDictionaryCache = require("./data/ccl-data-dictionary.json");
+    }
+    return dataDictionaryCache;
+}
+
+function getTableColumns(tableName, tableDict) {
+    if (Object.prototype.hasOwnProperty.call(tableDict, tableName)) {
+        return tableDict[tableName];
+    }
+    if (Object.prototype.hasOwnProperty.call(BUILTIN_TABLE_COLUMNS, tableName)) {
+        return BUILTIN_TABLE_COLUMNS[tableName];
+    }
+    return null;
+}
+
 /**
  * Scan a single line up to `limit` (clamped to line length) and return the
  * lexical state at `limit`. In Cerner CCL, backslash (\) is a literal character
@@ -386,6 +452,513 @@ function resolveSignatureAtPosition(lineText, charIndex, docMap = docs, initialB
     }
 
     return null;
+}
+
+/**
+ * Replace CCL comments and string literals with spaces (preserving offsets and newlines)
+ * and report whether `cursorOffset` lies inside a comment or string literal.
+ */
+function maskCommentsAndStrings(text, cursorOffset = -1) {
+    const chars = new Array(text.length);
+    let inString = null;
+    let inBlockComment = false;
+    let inLineComment = false;
+    let cursorInCommentOrString = false;
+
+    for (let i = 0; i < text.length; i++) {
+        if (i === cursorOffset) {
+            cursorInCommentOrString = inString !== null || inBlockComment || inLineComment;
+        }
+        const ch = text[i];
+        const next = text[i + 1];
+
+        if (ch === "\n" || ch === "\r") {
+            chars[i] = ch;
+            if (ch === "\n") {
+                inLineComment = false;
+                inString = null;
+            }
+            continue;
+        }
+        if (inLineComment) {
+            chars[i] = " ";
+            continue;
+        }
+        if (inBlockComment) {
+            chars[i] = " ";
+            if (ch === "*" && next === "/") {
+                if (i + 1 === cursorOffset) {
+                    cursorInCommentOrString = true;
+                }
+                chars[i + 1] = " ";
+                inBlockComment = false;
+                i++;
+            }
+            continue;
+        }
+        if (inString) {
+            chars[i] = " ";
+            if (ch === inString) {
+                inString = null;
+            }
+            continue;
+        }
+        if (ch === ";" || (ch === "!" && next !== "=")) {
+            inLineComment = true;
+            chars[i] = " ";
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            inBlockComment = true;
+            chars[i] = " ";
+            if (i + 1 === cursorOffset) {
+                cursorInCommentOrString = true;
+            }
+            chars[i + 1] = " ";
+            i++;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "^" || ch === "~") {
+            inString = ch;
+            chars[i] = " ";
+            continue;
+        }
+        chars[i] = ch;
+    }
+
+    if (cursorOffset === text.length) {
+        cursorInCommentOrString = inString !== null || inBlockComment || inLineComment;
+    }
+
+    return {
+        masked: chars.join(""),
+        cursorInCommentOrString,
+    };
+}
+
+/**
+ * Tokenize comment/string-masked CCL source into words and structural punctuation with paren depth.
+ */
+function tokenizeMaskedCcl(masked) {
+    const tokens = [];
+    let depth = 0;
+    const len = masked.length;
+
+    for (let i = 0; i < len; i++) {
+        const ch = masked[i];
+        if (ch === "(") {
+            tokens.push({ type: "punct", text: "(", upper: "(", start: i, end: i + 1, depth });
+            depth++;
+        } else if (ch === ")") {
+            depth = Math.max(0, depth - 1);
+            tokens.push({ type: "punct", text: ")", upper: ")", start: i, end: i + 1, depth });
+        } else if (ch === "," || ch === ".") {
+            tokens.push({ type: "punct", text: ch, upper: ch, start: i, end: i + 1, depth });
+        } else if ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_") {
+            const start = i;
+            while (
+                i + 1 < len &&
+                ((masked[i + 1] >= "A" && masked[i + 1] <= "Z") ||
+                    (masked[i + 1] >= "a" && masked[i + 1] <= "z") ||
+                    (masked[i + 1] >= "0" && masked[i + 1] <= "9") ||
+                    masked[i + 1] === "_")
+            ) {
+                i++;
+            }
+            const text = masked.slice(start, i + 1);
+            tokens.push({ type: "word", text, upper: text.toUpperCase(), start, end: i + 1, depth });
+        }
+    }
+
+    return tokens;
+}
+
+function buildParenMatches(tokens) {
+    const openToClose = new Map();
+    const stack = [];
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i].text === "(") {
+            stack.push(i);
+        } else if (tokens[i].text === ")" && stack.length > 0) {
+            openToClose.set(stack.pop(), i);
+        }
+    }
+    return openToClose;
+}
+
+function isStandaloneGo(tokens, idx) {
+    if (tokens[idx].type !== "word" || tokens[idx].upper !== "GO") {
+        return false;
+    }
+    const next = tokens[idx + 1];
+    return !(next && next.type === "word" && next.upper === "TO" && next.depth === tokens[idx].depth);
+}
+
+function isProgramBoundary(tokens, idx) {
+    const tok = tokens[idx];
+    if (tok.type !== "word") {
+        return false;
+    }
+    if (tok.upper === "SUBROUTINE" || tok.upper === "ENDSELECT") {
+        return true;
+    }
+    const next = tokens[idx + 1];
+    if (
+        (tok.upper === "CREATE" || tok.upper === "DROP") &&
+        next &&
+        next.type === "word" &&
+        next.upper === "PROGRAM" &&
+        next.depth === tok.depth
+    ) {
+        return true;
+    }
+    if (tok.upper === "END" && next && next.type === "word" && next.upper === "GO" && next.depth === tok.depth) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Find the enclosing query token range (`SELECT`/`UPDATE`/`DELETE`/`INSERT` or inline subquery)
+ * containing `cursorOffset`.
+ */
+function findEnclosingQueryScope(tokens, cursorOffset, openToClose) {
+    // 1. Check innermost parenthesized subquery "(SELECT ...)" enclosing cursorOffset
+    let bestSubquery = null;
+    for (const [openIdx, closeIdx] of openToClose.entries()) {
+        const openTok = tokens[openIdx];
+        const closeTok = tokens[closeIdx];
+        if (openTok.end <= cursorOffset && cursorOffset <= closeTok.start) {
+            const firstInner = tokens[openIdx + 1];
+            if (firstInner && firstInner.type === "word" && firstInner.upper === "SELECT") {
+                if (!bestSubquery || openIdx > bestSubquery.openIdx) {
+                    bestSubquery = {
+                        openIdx,
+                        startIdx: openIdx + 1,
+                        endIdx: closeIdx - 1,
+                        baseDepth: openTok.depth + 1,
+                    };
+                }
+            }
+        }
+    }
+    if (bestSubquery) {
+        return {
+            startIdx: bestSubquery.startIdx,
+            endIdx: bestSubquery.endIdx,
+            baseDepth: bestSubquery.baseDepth,
+        };
+    }
+
+    // 2. Top-level (depth 0) statement enclosing cursorOffset
+    let cursorTokIdx = -1;
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i].start <= cursorOffset) {
+            cursorTokIdx = i;
+        } else {
+            break;
+        }
+    }
+
+    let startIdx = -1;
+    for (let i = cursorTokIdx; i >= 0; i--) {
+        const tok = tokens[i];
+        if (tok.depth !== 0 || tok.type !== "word") {
+            continue;
+        }
+        if (STATEMENT_START_KEYWORDS.has(tok.upper)) {
+            startIdx = i;
+            break;
+        }
+        if (isStandaloneGo(tokens, i) || isProgramBoundary(tokens, i)) {
+            return null;
+        }
+    }
+    if (startIdx === -1) {
+        return null;
+    }
+
+    let endIdx = tokens.length - 1;
+    for (let i = startIdx + 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.depth !== 0 || tok.type !== "word") {
+            continue;
+        }
+        if (
+            STATEMENT_START_KEYWORDS.has(tok.upper) ||
+            tok.upper === "UNION" ||
+            isStandaloneGo(tokens, i) ||
+            isProgramBoundary(tokens, i)
+        ) {
+            endIdx = i - 1;
+            break;
+        }
+    }
+
+    return { startIdx, endIdx, baseDepth: 0 };
+}
+
+function parseTableAndAlias(tokens, idx, maxIdx, depth) {
+    if (idx > maxIdx || tokens[idx].type !== "word" || tokens[idx].depth !== depth) {
+        return null;
+    }
+
+    let tableName = tokens[idx].upper;
+    let nextIdx = idx + 1;
+
+    // Handle optional schema prefix (e.g., v500.order_action oa)
+    if (
+        nextIdx + 1 <= maxIdx &&
+        tokens[nextIdx].text === "." &&
+        tokens[nextIdx].depth === depth &&
+        tokens[nextIdx + 1].type === "word" &&
+        tokens[nextIdx + 1].depth === depth
+    ) {
+        tableName = tokens[nextIdx + 1].upper;
+        nextIdx += 2;
+    }
+
+    let alias = null;
+    if (
+        nextIdx + 1 <= maxIdx &&
+        tokens[nextIdx].type === "word" &&
+        tokens[nextIdx].upper === "AS" &&
+        tokens[nextIdx].depth === depth &&
+        tokens[nextIdx + 1].type === "word" &&
+        tokens[nextIdx + 1].depth === depth &&
+        !ALIAS_FORBIDDEN_KEYWORDS.has(tokens[nextIdx + 1].upper)
+    ) {
+        alias = tokens[nextIdx + 1].upper;
+        nextIdx += 2;
+    } else if (
+        nextIdx <= maxIdx &&
+        tokens[nextIdx].type === "word" &&
+        tokens[nextIdx].depth === depth &&
+        !ALIAS_FORBIDDEN_KEYWORDS.has(tokens[nextIdx].upper)
+    ) {
+        alias = tokens[nextIdx].upper;
+        nextIdx += 1;
+    }
+
+    return { tableName, alias, nextIdx };
+}
+
+/**
+ * Extract `ALIAS -> TABLE_NAME` mappings from the enclosing query's FROM / JOIN / DML clauses.
+ */
+function extractAliasesInScope(tokens, scope, openToClose, tableDict) {
+    const aliasMap = new Map();
+    const { startIdx, endIdx, baseDepth } = scope;
+
+    function register(tableName, alias) {
+        if (!tableName || !getTableColumns(tableName, tableDict)) {
+            return;
+        }
+        if (alias) {
+            aliasMap.set(alias, tableName);
+        }
+        if (!aliasMap.has(tableName)) {
+            aliasMap.set(tableName, tableName);
+        }
+    }
+
+    const startTok = tokens[startIdx];
+    if (startTok && (startTok.upper === "UPDATE" || startTok.upper === "INSERT")) {
+        let idx = startIdx + 1;
+        if (idx <= endIdx && tokens[idx].type === "word" && tokens[idx].upper === "INTO" && tokens[idx].depth === baseDepth) {
+            idx++;
+        }
+        const parsed = parseTableAndAlias(tokens, idx, endIdx, baseDepth);
+        if (parsed) {
+            register(parsed.tableName, parsed.alias);
+        }
+    }
+
+    function parseFromAt(fromIdx, fromDepth) {
+        let j = fromIdx + 1;
+        while (j <= endIdx) {
+            const cur = tokens[j];
+            if (cur.depth === fromDepth && cur.type === "word" && FROM_STOP_KEYWORDS.has(cur.upper)) {
+                break;
+            }
+            if (cur.depth === fromDepth && cur.text === ",") {
+                j++;
+                continue;
+            }
+            if (cur.depth === fromDepth && cur.text === "(") {
+                const closeIdx = openToClose.get(j);
+                const innerMax = closeIdx !== undefined ? Math.min(closeIdx - 1, endIdx) : endIdx;
+                const innerDepth = fromDepth + 1;
+                let k = j + 1;
+
+                if (k <= innerMax && tokens[k].type === "word" && tokens[k].depth === innerDepth) {
+                    if (tokens[k].upper === "DUMMYT") {
+                        const next = tokens[k + 1];
+                        const alias =
+                            next &&
+                            next.type === "word" &&
+                            next.depth === innerDepth &&
+                            !ALIAS_FORBIDDEN_KEYWORDS.has(next.upper)
+                                ? next.upper
+                                : null;
+                        register("DUMMYT", alias);
+                    } else {
+                        while (
+                            k <= innerMax &&
+                            tokens[k].type === "word" &&
+                            tokens[k].depth === innerDepth &&
+                            JOIN_MODIFIER_KEYWORDS.has(tokens[k].upper)
+                        ) {
+                            k++;
+                        }
+                        if (k <= innerMax && tokens[k].type === "word" && tokens[k].upper === "JOIN" && tokens[k].depth === innerDepth) {
+                            const parsed = parseTableAndAlias(tokens, k + 1, innerMax, innerDepth);
+                            if (parsed) {
+                                register(parsed.tableName, parsed.alias);
+                            }
+                        }
+                    }
+                }
+
+                j = closeIdx !== undefined ? closeIdx + 1 : endIdx + 1;
+                continue;
+            }
+
+            if (cur.depth === fromDepth && cur.type === "word") {
+                if (JOIN_MODIFIER_KEYWORDS.has(cur.upper)) {
+                    j++;
+                    continue;
+                }
+                if (cur.upper === "JOIN") {
+                    const parsed = parseTableAndAlias(tokens, j + 1, endIdx, fromDepth);
+                    if (parsed) {
+                        register(parsed.tableName, parsed.alias);
+                        j = parsed.nextIdx;
+                    } else {
+                        j++;
+                    }
+                    continue;
+                }
+                if (cur.upper === "ON") {
+                    j++;
+                    while (j <= endIdx) {
+                        const t = tokens[j];
+                        if (
+                            t.depth === fromDepth &&
+                            (t.text === "," ||
+                                (t.type === "word" &&
+                                    (FROM_STOP_KEYWORDS.has(t.upper) ||
+                                        JOIN_MODIFIER_KEYWORDS.has(t.upper) ||
+                                        t.upper === "JOIN")))
+                        ) {
+                            break;
+                        }
+                        j++;
+                    }
+                    continue;
+                }
+
+                const parsed = parseTableAndAlias(tokens, j, endIdx, fromDepth);
+                if (parsed) {
+                    register(parsed.tableName, parsed.alias);
+                    j = parsed.nextIdx;
+                    continue;
+                }
+            }
+
+            j++;
+        }
+    }
+
+    let foundFrom = false;
+    for (let i = startIdx; i <= endIdx; i++) {
+        const tok = tokens[i];
+        if (tok.depth === baseDepth && tok.type === "word" && tok.upper === "FROM") {
+            parseFromAt(i, baseDepth);
+            foundFrom = true;
+            break;
+        }
+    }
+
+    // Fallback when an unclosed '(' on the cursor line shifts the FROM clause to a deeper paren level
+    if (!foundFrom) {
+        const subqueryRanges = [];
+        for (const [openIdx, closeIdx] of openToClose.entries()) {
+            if (openIdx >= startIdx && closeIdx <= endIdx) {
+                const firstInner = tokens[openIdx + 1];
+                if (firstInner && firstInner.type === "word" && firstInner.upper === "SELECT") {
+                    subqueryRanges.push([openIdx, closeIdx]);
+                }
+            }
+        }
+        for (let i = startIdx; i <= endIdx; i++) {
+            const tok = tokens[i];
+            if (tok.type === "word" && tok.upper === "FROM") {
+                const insideSubquery = subqueryRanges.some(([s, e]) => i > s && i < e);
+                if (!insideSubquery) {
+                    parseFromAt(i, tok.depth);
+                    break;
+                }
+            }
+        }
+    }
+
+    return aliasMap;
+}
+
+/**
+ * Resolve table column completions at `cursorOffset` when typing `<alias>.` or `<table_name>.`.
+ * Returns `{ tableName, alias, partial, columns }` or `null`.
+ */
+function resolveColumnCompletionsAtPosition(docText, cursorOffset, tableDict = getDataDictionary()) {
+    if (cursorOffset < 0 || cursorOffset > docText.length) {
+        return null;
+    }
+
+    const { masked, cursorInCommentOrString } = maskCommentsAndStrings(docText, cursorOffset);
+    if (cursorInCommentOrString) {
+        return null;
+    }
+
+    const lineStart = docText.lastIndexOf("\n", cursorOffset - 1) + 1;
+    const linePrefix = docText.slice(lineStart, cursorOffset);
+    const dotMatch = linePrefix.match(/([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/);
+    if (!dotMatch) {
+        return null;
+    }
+
+    const aliasRaw = dotMatch[1];
+    const partial = dotMatch[2];
+    const beforeAlias = linePrefix.slice(0, linePrefix.length - dotMatch[0].length);
+    if (/(?:->|\.)\s*$/.test(beforeAlias)) {
+        return null;
+    }
+
+    const aliasUpper = aliasRaw.toUpperCase();
+    const tokens = tokenizeMaskedCcl(masked);
+    const openToClose = buildParenMatches(tokens);
+    const scope = findEnclosingQueryScope(tokens, cursorOffset, openToClose);
+    const aliasMap = scope ? extractAliasesInScope(tokens, scope, openToClose, tableDict) : new Map();
+
+    let tableName = aliasMap.get(aliasUpper) || null;
+    if (!tableName && getTableColumns(aliasUpper, tableDict)) {
+        tableName = aliasUpper;
+    }
+    if (!tableName) {
+        return null;
+    }
+
+    const columns = getTableColumns(tableName, tableDict);
+    if (!columns) {
+        return null;
+    }
+
+    return {
+        tableName,
+        alias: aliasRaw,
+        partial,
+        columns,
+    };
 }
 
 function buildHoverMarkdown(vscode, key, entry) {
@@ -897,11 +1470,52 @@ function activate(context) {
         ","
     );
 
+    const columnCompletionProvider = vscode.languages.registerCompletionItemProvider(
+        "ccl",
+        {
+            provideCompletionItems(document, position) {
+                const cursorOffset = document.offsetAt(position);
+                const resolved = resolveColumnCompletionsAtPosition(document.getText(), cursorOffset);
+                if (!resolved) {
+                    return undefined;
+                }
+
+                const replaceRange = new vscode.Range(
+                    position.line,
+                    position.character - resolved.partial.length,
+                    position.line,
+                    position.character
+                );
+
+                const items = [];
+
+                const wildcard = new vscode.CompletionItem("*", vscode.CompletionItemKind.Operator);
+                wildcard.detail = `${resolved.tableName} (all columns)`;
+                wildcard.sortText = "0_*";
+                wildcard.filterText = "*";
+                wildcard.range = replaceRange;
+                items.push(wildcard);
+
+                for (const col of resolved.columns) {
+                    const item = new vscode.CompletionItem(col, vscode.CompletionItemKind.Field);
+                    item.detail = resolved.tableName;
+                    item.sortText = `1_${col}`;
+                    item.range = replaceRange;
+                    items.push(item);
+                }
+
+                return new vscode.CompletionList(items, false);
+            },
+        },
+        "."
+    );
+
     context.subscriptions.push(
         editorTracker,
         searchCommand,
         hoverProvider,
         signatureProvider,
+        columnCompletionProvider,
         {
             dispose() {
                 if (docPanel) {
@@ -921,6 +1535,8 @@ module.exports = {
     resolveDocAtPosition,
     resolveSignatureAtPosition,
     extractSignatureParameters,
+    maskCommentsAndStrings,
+    resolveColumnCompletionsAtPosition,
     buildQuickPickItems,
     getInsertText,
     renderInlineMarkdown,
