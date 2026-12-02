@@ -1,6 +1,6 @@
 # Cerner CCL Language Support
 
-Provides syntax highlighting, language configuration, and code snippets for Cerner Command Language (CCL) files (`.prg`, `.inc`, `.ccl`) in VS Code / Open VSX.
+Provides syntax highlighting, hover documentation, function search, table column autocomplete, language configuration, and code snippets for Cerner Command Language (CCL) files (`.prg`, `.inc`, `.ccl`) in VS Code, Antigravity IDE, and Open VSX.
 
 ## Features
 
@@ -26,21 +26,22 @@ Package the extension into a `.vsix` file:
 npx @vscode/vsce package
 ```
 
-## Automated Publishing (Open VSX)
+## Automated Publishing (Open VSX & VS Code Marketplace)
 
-The [`.github/workflows/publish.yml`](.github/workflows/publish.yml) workflow packages and publishes the extension to Open VSX automatically when a `v*` tag is pushed (or when triggered manually via **Actions → Run workflow**).
+The [`.github/workflows/publish.yml`](.github/workflows/publish.yml) workflow packages and publishes the extension to **Open VSX** and the **Visual Studio Marketplace** automatically when a `v*` tag is pushed (or when triggered manually via **Actions → Run workflow**).
 
 ### One-time setup
 
-Add a repository secret named `OVSX_PAT` in **GitHub → Settings → Secrets and variables → Actions** containing your Open VSX Personal Access Token.
+- **Open VSX**: Add a repository secret named `OVSX_PAT` in **GitHub → Settings → Secrets and variables → Actions** containing your Open VSX Personal Access Token.
+- **VS Code Marketplace**: Configure a **Trusted Publishing** policy for `neoversionsix/CCL-Syntax-Highlighting-for-antigravity-IDE` (`publish.yml`) on the Visual Studio Marketplace publisher portal (no PAT secret required; uses OIDC via `id-token: write` and `--oidc`).
 
 ### Releasing a new version
 
-1. Update `"version"` in `package.json` (e.g. `0.0.3`), commit, and push to `main`.
+1. Update `"version"` in `package.json` (e.g. `0.0.6`), commit, and push to `main`.
 2. Tag the commit with a matching `v` prefix and push the tag:
 
 ```bash
-git tag v0.0.3
-git push origin v0.0.3
+git tag v0.0.6
+git push origin v0.0.6
 ```
 
